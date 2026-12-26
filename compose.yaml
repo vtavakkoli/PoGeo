@@ -22,12 +22,29 @@ services:
       - no-new-privileges:true
     init: true
 
+  redis:
+    image: redis:7-alpine
+    profiles: ["cache", "test"]
+    command: ["redis-server", "--save", "", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
   pogeo:
     build:
       context: .
       target: runtime
     environment:
-      POGEO_DATABASE_URL: postgresql://pogeo:pogeo@postgis:5432/pogeo
+      POGEO_DATABASE_URL: ${POGEO_DATABASE_URL:-postgresql://pogeo:pogeo@postgis:5432/pogeo}
+      POGEO_OIDC_ISSUER: ${POGEO_OIDC_ISSUER:-}
+      POGEO_OIDC_AUDIENCE: ${POGEO_OIDC_AUDIENCE:-}
+      POGEO_OIDC_JWKS_URL: ${POGEO_OIDC_JWKS_URL:-}
+      POGEO_WRITES_ENABLED: ${POGEO_WRITES_ENABLED:-false}
+      POGEO_REDIS_URL: ${POGEO_REDIS_URL:-}
+      POGEO_CACHE_NAMESPACE: ${POGEO_CACHE_NAMESPACE:-pogeo}
+      POGEO_RESULT_CACHE_TTL_SECONDS: ${POGEO_RESULT_CACHE_TTL_SECONDS:-30}
       POGEO_DATABASE_POOL_MIN_SIZE: ${POGEO_DATABASE_POOL_MIN_SIZE:-2}
       POGEO_DATABASE_POOL_MAX_SIZE: ${POGEO_DATABASE_POOL_MAX_SIZE:-20}
       POGEO_DATABASE_STATEMENT_TIMEOUT_MS: ${POGEO_DATABASE_STATEMENT_TIMEOUT_MS:-15000}
@@ -60,7 +77,12 @@ services:
     profiles: ["test"]
     environment:
       POGEO_TEST_BASE_URL: http://pogeo:8000
+      POGEO_TEST_REDIS_URL: redis://redis:6379/1
+      POGEO_TEST_DATABASE_URL: postgresql://pogeo:pogeo@postgis:5432/pogeo
+      POGEO_TMS_SCHEMAS: ${POGEO_TMS_SCHEMAS:-}
     depends_on:
+      redis:
+        condition: service_healthy
       pogeo:
         condition: service_healthy
     user: "0:0"

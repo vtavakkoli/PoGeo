@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 import asyncpg
+
+from pogeo.auth import principal
 
 
 class Database:
@@ -55,14 +58,43 @@ class Database:
             raise RuntimeError("Database pool is not initialized")
         return self._pool
 
+    @asynccontextmanager
+    async def transaction(self, *, write: bool = False) -> AsyncIterator[asyncpg.Connection]:
+        actor = principal.get()
+        async with self._require_pool().acquire() as conn, conn.transaction(readonly=not write):
+            await conn.execute(
+                """
+                SELECT set_config('pogeo.subject',$1,true),
+                       set_config('pogeo.tenant_id',$2,true),
+                       set_config('pogeo.scopes',$3,true)
+            """,
+                actor.subject,
+                actor.tenant,
+                " ".join(actor.scopes),
+            )
+            try:
+                yield conn
+            except (
+                asyncpg.DataError,
+                asyncpg.UndefinedFunctionError,
+                asyncpg.DatatypeMismatchError,
+                asyncpg.InvalidTextRepresentationError,
+                asyncpg.NumericValueOutOfRangeError,
+            ) as exc:
+                raise ValueError("Invalid query value or property type") from exc
+
     async def fetch(self, query: str, *args: Any) -> Sequence[asyncpg.Record]:
-        return await self._require_pool().fetch(query, *args)
+        async with self.transaction() as conn:
+            rows: Sequence[asyncpg.Record] = await conn.fetch(query, *args)
+            return rows
 
     async def fetchrow(self, query: str, *args: Any) -> asyncpg.Record | None:
-        return await self._require_pool().fetchrow(query, *args)
+        async with self.transaction() as conn:
+            return await conn.fetchrow(query, *args)
 
     async def fetchval(self, query: str, *args: Any) -> Any:
-        return await self._require_pool().fetchval(query, *args)
+        async with self.transaction() as conn:
+            return await conn.fetchval(query, *args)
 
     async def ping(self) -> bool:
         return bool(await self.fetchval("SELECT TRUE"))

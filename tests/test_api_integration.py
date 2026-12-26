@@ -76,3 +76,58 @@ def test_vector_tile_cache_and_conditional_get(base_url: str) -> None:
         stats = client.get("/api/performance").json()["tileCache"]
         assert stats["hits"] >= 2
         assert stats["misses"] >= 1
+
+
+def test_cql_joins_aggregation_and_styles(base_url):
+    with httpx.Client(base_url=base_url) as client:
+        path = "/collections/places/items"
+        first = client.get(path, params={"filter": "district=1 AND category='museum'"}).json()
+        assert [f["properties"]["name"] for f in first["features"]] == ["Albertina"]
+        params = {
+            "filter-lang": "cql2-json",
+            "filter": '{"op":"=","args":[{"property":"district"},1]}',
+            "category": "museum",
+        }
+        assert first == client.get(path, params=params).json()
+        assert client.get(path, params={"filter": "district='a'"}).status_code == 422
+        assert client.get(path, params={"filter": "hidden=1"}).status_code == 422
+        pair = {"collection_id": "places", "other_collection_id": "places"}
+        hits = client.post("/api/intersects", json=pair).json()
+        assert hits["numberReturned"] == 15
+        assert all(r["left_id"] == r["right_id"] for r in hits["rows"])
+        near = client.post("/api/within-distance", json={**pair, "distance_meters": 1000}).json()
+        assert near["numberReturned"] > 15
+        result = client.post(
+            "/api/aggregate",
+            json={
+                "collection_id": "places",
+                "filter": "category = 'museum'",
+                "group_by": "category",
+            },
+        ).json()
+        assert result["rows"] == [{"group_key": "museum", "value": 3}]
+        style = client.get("/collections/places/style.json").json()
+        assert style["sources"]["data"]["tiles"][0].endswith("/{z}/{y}/{x}")
+        assert style["layers"][-1]["paint"]["circle-color"] == "#b32561"
+        assert (
+            client.post(
+                "/api/changes",
+                json={
+                    "collection_id": "places",
+                    "feature_id": 1,
+                    "changes": {"name": "x"},
+                    "reason": "test",
+                },
+            ).status_code
+            == 404
+        )
+
+
+def test_intersects_literal(base_url):
+    with httpx.Client(base_url=base_url) as client:
+        path = "/collections/places/items"
+        result = client.get(path, params={"filter": "S_INTERSECTS(geom, POINT(16.3731 48.2085))"})
+        assert result.json()["numberReturned"] == 1
+        doc = '{"op":"s_intersects","args":[{"property":"geom"},{"bbox":[16,48,17,49]}]}'
+        result = client.get(path, params={"filter": doc, "filter-lang": "cql2-json"})
+        assert result.json()["numberReturned"] == 15

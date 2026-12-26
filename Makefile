@@ -22,7 +22,7 @@ up-ai:
 	docker compose --profile ai up --build -d
 
 down:
-	docker compose --profile ai --profile test down
+	docker compose --profile ai --profile test --profile cache down
 
 logs:
 	docker compose logs -f pogeo postgis ollama
@@ -31,5 +31,5 @@ test:
 	docker compose --profile test up --build --abort-on-container-exit --exit-code-from test test
 
 clean:
-	docker compose --profile ai --profile test down -v --remove-orphans
+	docker compose --profile ai --profile test --profile cache down -v --remove-orphans
 	rm -rf .pytest_cache .ruff_cache .mypy_cache htmlcov reports/*.html

@@ -17,6 +17,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_
 
 from pogeo import __version__
 from pogeo.api import router
+from pogeo.auth import BearerAuth
 from pogeo.catalog import Catalog
 from pogeo.config import get_settings
 from pogeo.database import Database
@@ -38,6 +39,7 @@ LATENCY = Histogram(
 
 
 def _resolve_web_path(configured_path: Path) -> Path:
+    candidates: tuple[Path, ...]
     if configured_path.is_absolute():
         candidates = (configured_path,)
     else:
@@ -72,6 +74,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         max_idle_seconds=settings.database_max_idle_seconds,
     )
     await database.connect()
+    if settings.oidc_issuer and await database.fetchval(
+        "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user"
+    ):
+        await database.close()
+        raise RuntimeError("Authenticated deployments require a database role subject to RLS")
     geo = GeoService(
         database,
         catalog,
@@ -79,6 +86,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         tile_cache_max_items=settings.tile_cache_max_items,
         tile_cache_ttl_seconds=settings.tile_cache_ttl_seconds,
         wfs_timeout_seconds=settings.wfs_timeout_seconds,
+        redis_url=settings.redis_url,
+        namespace=settings.cache_namespace,
+        issuer=settings.oidc_issuer,
+        writes_enabled=settings.writes_enabled,
+        result_ttl=settings.result_cache_ttl_seconds,
     )
     runtime = Runtime(settings=settings, catalog=catalog, database=database, geo=geo)
     set_runtime(runtime)
@@ -110,6 +122,8 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 app.add_middleware(GZipMiddleware, minimum_size=settings.gzip_minimum_size, compresslevel=5)
+if settings.oidc_issuer:
+    app.add_middleware(BearerAuth, settings=settings)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
@@ -120,6 +134,7 @@ app.add_middleware(
         "Authorization",
         "X-Request-ID",
         "Mcp-Session-Id",
+        "MCP-Protocol-Version",
         "Last-Event-ID",
         "If-None-Match",
     ],
@@ -147,8 +162,10 @@ async def metrics_middleware(request: Request, call_next):  # type: ignore[no-un
         "script-src 'self' https://unpkg.com; "
         "style-src 'self' 'unsafe-inline' https://unpkg.com; "
         "img-src 'self' data: https://unpkg.com https://*.tile.openstreetmap.org "
-        "https://maps.wien.gv.at https://mapsneu.wien.gv.at; "
-        "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+        "https://tile.openstreetmap.org "
+        "blob: https://maps.wien.gv.at https://mapsneu.wien.gv.at; "
+        "worker-src 'self' blob:; connect-src 'self' https://tile.openstreetmap.org; "
+        "frame-ancestors 'none'; base-uri 'self'"
     )
     return response
 

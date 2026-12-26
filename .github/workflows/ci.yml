@@ -34,7 +34,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate Compose configuration
         run: docker compose --profile test config --quiet
+      - name: Fetch and verify OGC TMS schemas
+        run: sh scripts/tms-schemas.sh
       - name: Build and test the stack
+        env:
+          POGEO_TMS_SCHEMAS: /reports/tms
+          POGEO_REDIS_URL: redis://redis:6379/0
         run: >-
           docker compose --profile test up --build
           --abort-on-container-exit --exit-code-from test test

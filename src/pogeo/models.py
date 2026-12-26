@@ -12,7 +12,13 @@ class Link(BaseModel):
     title: str | None = None
 
 
-class FeatureQuery(BaseModel):
+class FilteredQuery(BaseModel):
+    model_config = {"extra": "forbid", "allow_inf_nan": False}
+    filter: str | dict[str, Any] | None = None
+    filter_lang: Literal["cql2-text", "cql2-json"] = "cql2-text"
+
+
+class FeatureQuery(FilteredQuery):
     collection_id: str
     bbox: list[float] | None = None
     filters: dict[str, str | int | float | bool] = Field(default_factory=dict)
@@ -82,3 +88,21 @@ class ChatResponse(BaseModel):
     model: str
     tool_executions: list[ToolExecution] = Field(default_factory=list)
     feature_collection: dict[str, Any] | None = None
+
+
+class JoinQuery(BaseModel, extra="forbid"):
+    collection_id: str
+    other_collection_id: str
+    limit: int = Field(default=100, ge=1, le=1000)
+
+
+class DistanceJoinQuery(JoinQuery):
+    distance_meters: float = Field(gt=0, le=100000)
+
+
+class AggregateQuery(FilteredQuery):
+    collection_id: str
+    group_by: str | None = None
+    operation: Literal["count", "sum", "avg", "min", "max"] = "count"
+    field: str | None = None
+    limit: int = Field(default=100, ge=1, le=1000)

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vector map · PoGeo</title>
+  <link rel="icon" href="/static/logo.svg">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="/static/vector.css">
+  <script defer src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
+  <script defer src="/static/vector.js"></script>
+</head>
+<body>
+  <header>
+    <a href="/" aria-label="PoGeo home"><img src="/static/logo.svg" alt="PoGeo"></a>
+    <h1>Vector map</h1>
+    <select id="collection" aria-label="Collection"></select>
+  </header>
+  <main>
+    <div id="map" aria-label="Interactive vector tiles"></div>
+    <aside>
+      <strong id="status" role="status">Loading layers…</strong>
+      <label>Layer color <input id="color" type="color" disabled></label>
+      <label><input id="base" type="checkbox" checked> Street map</label>
+      <button id="reset" type="button" disabled>Reset view</button>
+    </aside>
+  </main>
+</body>
+</html>

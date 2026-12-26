@@ -16,3 +16,7 @@ collections:
       - description
     default_limit: 100
     max_limit: 1000
+    style:
+      color: "#b32561"
+      radius: 8
+      opacity: 0.94

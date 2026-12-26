@@ -3,7 +3,7 @@
 
   **AI-native, MCP-ready geospatial APIs for PostGIS**
 
-  [![CI](https://github.com/vtavakkoli/AutoUpdate/actions/workflows/ci.yml/badge.svg)](https://github.com/vtavakkoli/AutoUpdate/actions/workflows/ci.yml)
+  [![CI](https://github.com/vtavakkoli/PoGeo/actions/workflows/ci.yml/badge.svg)](https://github.com/vtavakkoli/PoGeo/actions/workflows/ci.yml)
   [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB)](https://www.python.org/)
   [![FastAPI](https://img.shields.io/badge/FastAPI-009688)](https://fastapi.tiangolo.com/)
   [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -147,7 +147,10 @@ Available tools:
 |---|---|
 | `list_collections` | Discover approved geospatial collections. |
 | `describe_collection` | Read geometry, CRS, and allowed properties. |
-| `query_features` | Query GeoJSON by bounding box and exact-match filters. |
+| `query_features` | Query GeoJSON by bounding box, exact matches or PostGIS CQL2. |
+| `intersects` | Return pairs of intersecting PostGIS feature IDs. |
+| `within_distance` | Join collections by geodesic distance in meters. |
+| `aggregate` | Count or summarize a field, optionally grouped and filtered. |
 | `find_nearest` | Perform PostGIS nearest-neighbour and radius searches. |
 
 Resources:
@@ -227,13 +230,26 @@ GET  /collections/{collectionId}
 GET  /collections/{collectionId}/items
 GET  /collections/{collectionId}/items/{featureId}
 GET  /collections/{collectionId}/tiles/{z}/{x}/{y}.pbf
+GET  /collections/{collectionId}/tiles
+GET  /collections/{collectionId}/tiles/WebMercatorQuad
+GET  /collections/{collectionId}/tiles/WebMercatorQuad/{tileMatrix}/{tileRow}/{tileCol}
+GET  /tileMatrixSets/WebMercatorQuad
+GET  /collections/{collectionId}/style.json
 GET  /api/nearest
+POST /api/intersects
+POST /api/within-distance
+POST /api/aggregate
+
+POST /api/changes
+GET  /api/changes/{id}
+POST /api/changes/{id}/decision
 
 POST /mcp
 ```
 
-The current OGC routes follow OGC API conventions, but PoGeo 0.1 does not yet claim complete
-conformance certification.
+See [PostGIS queries, tiles and deployment](docs/postgis.md) for examples, OGC test coverage
+and configuration. Open [Vector map](http://localhost:8000/static/vector.html) on the running
+demo to explore the Vienna data with MapLibre.
 
 ## Development
 
@@ -274,22 +290,13 @@ PoGeo's safe default is read-only:
 - The application container is non-root, read-only, and uses `no-new-privileges`.
 - Ollama receives schemas and result payloads, not credentials.
 
-The Compose stack is a development example. Production deployments should add TLS, OIDC/OAuth,
-network policies, secret management, PostgreSQL row-level security, persistent audit logging,
-rate limiting, and a restrictive database role.
+The Compose stack is a local example. OAuth bearer validation and Redis caching are optional.
+Authenticated deployments require a restricted database login. Writes require a separate
+catalog allowlist and explicit approval by a second, human identity. Only the REST review
+endpoints can apply changes.
 
-See [SECURITY.md](SECURITY.md) and [docs/architecture.md](docs/architecture.md).
-
-## Roadmap
-
-- CQL2 text and JSON filters.
-- OGC API Tiles metadata and formal conformance tests.
-- PostgreSQL row-level-security context propagation.
-- OIDC/OAuth protection for REST and MCP.
-- Redis-backed tile and result caching.
-- Additional spatial tools such as intersects, within-distance joins, and aggregation.
-- Configurable styles and MapLibre vector-tile demonstration.
-- Audited write workflows with explicit human approval.
+See [SECURITY.md](SECURITY.md), [architecture](docs/architecture.md) and the
+[configuration guide](docs/postgis.md).
 
 ## License
 

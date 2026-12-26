@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from pogeo.catalog import CollectionDefinition, quote_identifier
-from pogeo.models import FeatureQuery, NearestQuery
+from pogeo.cql import predicate
+from pogeo.models import AggregateQuery, DistanceJoinQuery, FeatureQuery, JoinQuery, NearestQuery
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,10 @@ class SQLBuilder:
             parameters.append(value)
             conditions.append(f"t.{quote_identifier(key)} = ${len(parameters)}")
 
+        if request.filter is not None:
+            conditions.append(
+                predicate(collection, request.filter, request.filter_lang, parameters)
+            )
         where_clause = " AND ".join(conditions) if conditions else "TRUE"
         parameters.extend([limit, request.offset])
         limit_parameter = len(parameters) - 1
@@ -153,3 +158,86 @@ class SQLBuilder:
             SELECT ST_AsMVT(tile_data, $4, 4096, 'geom') FROM tile_data
         """.strip()
         return PreparedQuery(sql=sql, parameters=(z, x, y, collection.id))
+
+    @staticmethod
+    def spatial_join(
+        left: CollectionDefinition, right: CollectionDefinition, query: JoinQuery, maximum: int
+    ) -> PreparedQuery:
+        a = f"a.{quote_identifier(left.geometry_column)}"
+        b = f"b.{quote_identifier(right.geometry_column)}"
+        params: list[Any] = []
+        if isinstance(query, DistanceJoinQuery):
+
+            def geography(alias: str, c: CollectionDefinition, geom: str) -> str:
+                if c.geography_column:
+                    return f"{alias}.{quote_identifier(c.geography_column)}"
+                return f"ST_Transform({geom},4326)::geography"
+
+            a = geography("a", left, a)
+            b = geography("b", right, b)
+            condition = f"ST_DWithin({a}, {b}, $1)"
+            params.append(query.distance_meters)
+        else:
+            if right.srid != left.srid:
+                a = f"ST_Transform({a},{right.srid})"
+            condition = f"ST_Intersects({a}, {b})"
+        params.append(min(maximum, query.limit, left.max_limit, right.max_limit))
+        sql = f"""
+            SELECT a.{quote_identifier(left.id_column)} AS left_id,
+                   b.{quote_identifier(right.id_column)} AS right_id
+            FROM {left.qualified_table} AS a
+            JOIN {right.qualified_table} AS b ON {condition}
+            ORDER BY 1,2 LIMIT ${len(params)}
+        """
+        return PreparedQuery(sql, tuple(params))
+
+    @staticmethod
+    def aggregate(c: CollectionDefinition, query: AggregateQuery, maximum: int) -> PreparedQuery:
+        def column(name: str) -> str:
+            if name not in c.selectable_columns:
+                raise ValueError("Aggregation property not allowed")
+            return "t." + quote_identifier(name)
+
+        if query.operation != "count" and query.field is None:
+            raise ValueError("This operation requires a field")
+        field = column(query.field) if query.field is not None else "*"
+        grouping = ""
+        key = ""
+        if query.group_by is not None:
+            key = f"{column(query.group_by)} AS group_key, "
+            grouping = "GROUP BY 1 ORDER BY 1"
+        params: list[Any] = []
+        where = "TRUE"
+        if query.filter is not None:
+            where = predicate(c, query.filter, query.filter_lang, params)
+        params.append(min(maximum, query.limit, c.max_limit))
+        sql = f"""SELECT {key}{query.operation}({field}) AS value
+              FROM {c.qualified_table} AS t WHERE {where}
+              {grouping} LIMIT ${len(params)}"""
+        return PreparedQuery(sql, tuple(params))
+
+    @staticmethod
+    def snapshot(c: CollectionDefinition, feature_id: int, fields: list[str]) -> PreparedQuery:
+        if not fields or not set(fields) <= set(c.writable_properties):
+            raise ValueError("Property is not writable")
+        columns = ", ".join(quote_identifier(name) for name in sorted(fields))
+        return PreparedQuery(
+            f"SELECT xmin::text AS row_version_, {columns} FROM {c.qualified_table} "
+            f"WHERE {quote_identifier(c.id_column)}=$1",
+            (feature_id,),
+        )
+
+    @staticmethod
+    def update(
+        c: CollectionDefinition, feature_id: int, version: str, changes: dict[str, Any]
+    ) -> PreparedQuery:
+        if not changes or not set(changes) <= set(c.writable_properties):
+            raise ValueError("Property is not writable")
+        fields = sorted(changes)
+        assignments = ", ".join(f"{quote_identifier(k)}=${i}" for i, k in enumerate(fields, 3))
+        return PreparedQuery(
+            f"UPDATE {c.qualified_table} SET {assignments} "
+            f"WHERE {quote_identifier(c.id_column)}=$1 AND xmin::text=$2 "
+            f"RETURNING {', '.join(quote_identifier(k) for k in fields)}",
+            (feature_id, version, *(changes[k] for k in fields)),
+        )

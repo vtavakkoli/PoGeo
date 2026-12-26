@@ -296,3 +296,23 @@ See [SECURITY.md](SECURITY.md) and [docs/architecture.md](docs/architecture.md).
 Copyright 2026 Vahid Tavakkoli.
 
 Licensed under the [Apache License 2.0](LICENSE).
+
+## Remote GeoJSON connectors
+
+Add entries like these under the existing collections key in config/collections.yaml. Replace example hosts and field names with a trusted source. URLs belong to the operator-managed catalog. Clients select collection IDs.
+
+```yaml
+  - id: stations
+    title: Stations
+    provider: ogcapi
+    items_url: https://maps.example.org/collections/stations/items
+    properties: [name]
+  - id: parks
+    title: Parks
+    provider: arcgis
+    items_url: https://maps.example.org/arcgis/rest/services/Parks/FeatureServer/0/query
+    id_column: OBJECTID
+    properties: [name, category]
+```
+
+Use the existing collection items, query and nearest interfaces. Both adapters require WGS84 GeoJSON and support bounding boxes, bounded results and an output field allowlist. OGC API Features Core rejects offsets and property filters. ArcGIS requires GeoJSON support and a layer with pagination for offsets. Nearest ranking uses the first bounded candidate page and representative coordinates. It can miss closer features on subsequent pages. Direct item lookup and vector tiles remain PostGIS-only.

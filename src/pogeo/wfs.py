@@ -139,6 +139,60 @@ def _response_error_detail(response: httpx.Response) -> str | None:
     return _clean_error_text(text)
 
 
+def _feature_endpoint(
+    collection: CollectionDefinition, request: FeatureQuery, limit: int
+) -> tuple[str, dict[str, str | int]]:
+    bbox = request.bbox
+    if bbox is not None and not all(math.isfinite(x) for x in bbox):
+        raise ValueError("Bounding box must be finite")
+    if any(isinstance(v, float) and not math.isfinite(v) for v in request.filters.values()):
+        raise ValueError("Filter values must be finite")
+    params: dict[str, str | int]
+    if collection.provider == "ogcapi" and collection.items_url:
+        # Core does not guarantee a property filter language or offset paging.
+        if request.filters or request.offset:
+            raise ValueError("OGC API Features Core supports bbox and limit only")
+        params = {"limit": limit}
+        if bbox:
+            params["bbox"] = ",".join(map(str, bbox))
+        return collection.items_url, params
+    if collection.provider == "arcgis" and collection.items_url:
+        # Only catalog-validated identifiers reach the server's SQL dialect.
+        where = " AND ".join(
+            f"{name}={_cql_literal(value)}" for name, value in sorted(request.filters.items())
+        )
+        params = {
+            "f": "geojson",
+            "outSR": 4326,
+            "returnGeometry": "true",
+            "outFields": ",".join(dict.fromkeys(collection.selectable_columns)),
+            "where": where or "1=1",
+            "resultRecordCount": limit,
+        }
+        if request.offset:
+            params["resultOffset"] = request.offset
+        if bbox:
+            params.update(
+                geometry=",".join(map(str, bbox)),
+                geometryType="esriGeometryEnvelope",
+                inSR=4326,
+                spatialRel="esriSpatialRelIntersects",
+            )
+        return collection.items_url, params
+    if collection.provider != "wfs" or collection.wfs_url is None:
+        raise ValueError("A remote feature collection is required")
+    params = _versioned_wfs_params(collection, limit)
+    if request.offset:
+        params["startIndex"] = request.offset
+    if bbox is not None:
+        params["bbox"] = _bbox_param(collection, bbox)
+    if request.filters:
+        params["CQL_FILTER"] = " AND ".join(
+            f"{name}={_cql_literal(value)}" for name, value in sorted(request.filters.items())
+        )
+    return collection.wfs_url, params
+
+
 class WFSClient:
     def __init__(
         self,
@@ -153,7 +207,7 @@ class WFSClient:
             follow_redirects=False,
             transport=transport,
             headers={
-                "User-Agent": "PoGeo/0.2 WFS provider",
+                "User-Agent": "PoGeo/0.2 feature provider",
                 "Accept": "application/geo+json, application/json",
             },
         )
@@ -166,33 +220,26 @@ class WFSClient:
         collection: CollectionDefinition,
         request: FeatureQuery,
     ) -> dict[str, Any]:
-        if collection.provider != "wfs" or collection.wfs_url is None:
-            raise ValueError("WFSClient requires a WFS collection")
-
         unknown_filters = set(request.filters) - set(collection.properties)
         if unknown_filters:
             names = ", ".join(sorted(unknown_filters))
             raise ValueError(f"Filters are not allowlisted for {collection.id!r}: {names}")
 
         limit = min(request.limit, collection.max_limit, self.max_features)
-        params = _versioned_wfs_params(collection, limit)
-        if request.offset:
-            params["startIndex"] = request.offset
-        if request.bbox is not None:
-            params["bbox"] = _bbox_param(collection, request.bbox)
-        if request.filters:
-            params["CQL_FILTER"] = " AND ".join(
-                f"{name}={_cql_literal(value)}" for name, value in sorted(request.filters.items())
-            )
-
+        url, params = _feature_endpoint(collection, request, limit)
+        provider = collection.provider.upper()
         try:
-            response = await self._client.get(collection.wfs_url, params=params)
+            response = await self._client.get(url, params=params)
         except httpx.RequestError as exc:
-            raise WFSUpstreamError(f"WFS source for {collection.id!r} is unreachable") from exc
+            raise WFSUpstreamError(
+                f"{provider} source for {collection.id!r} is unreachable"
+            ) from exc
 
-        if response.is_error:
+        if not response.is_success:
             detail = _response_error_detail(response)
-            message = f"WFS source for {collection.id!r} returned HTTP {response.status_code}"
+            message = (
+                f"{provider} source for {collection.id!r} returned HTTP {response.status_code}"
+            )
             if detail:
                 message += f": {detail}"
             raise WFSUpstreamError(message)
@@ -201,20 +248,36 @@ class WFSClient:
             payload = response.json()
         except ValueError as exc:
             detail = _response_error_detail(response)
-            message = f"WFS source for {collection.id!r} returned non-JSON content"
+            message = f"{provider} source for {collection.id!r} returned non-JSON content"
             if detail:
                 message += f": {detail}"
             raise WFSUpstreamError(message) from exc
 
-        if payload.get("type") != "FeatureCollection" or not isinstance(
-            payload.get("features"), list
+        if (
+            not isinstance(payload, dict)
+            or payload.get("type") != "FeatureCollection"
+            or not isinstance(payload.get("features"), list)
         ):
             detail = _response_error_detail(response)
-            message = f"WFS source for {collection.id!r} did not return a GeoJSON FeatureCollection"
+            message = (
+                f"{provider} source for {collection.id!r} "
+                "did not return a GeoJSON FeatureCollection"
+            )
             if detail:
                 message += f": {detail}"
             raise WFSUpstreamError(message)
 
+        for item in payload["features"][:limit]:
+            if (
+                not isinstance(item, dict)
+                or item.get("type") != "Feature"
+                or (
+                    not isinstance(item.get("properties", {}), dict)
+                    and item.get("properties") is not None
+                )
+                or (item.get("geometry") is not None and not isinstance(item["geometry"], dict))
+            ):
+                raise WFSUpstreamError(f"{provider} returned an invalid GeoJSON feature")
         features = [
             self._normalize_feature(item, collection) for item in payload["features"][:limit]
         ]
@@ -301,7 +364,7 @@ class WFSClient:
         }
         return {
             "type": "Feature",
-            "id": feature.get("id"),
+            "id": feature.get("id", source_properties.get(collection.id_column)),
             "geometry": feature.get("geometry"),
             "properties": properties,
         }

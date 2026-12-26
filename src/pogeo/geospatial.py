@@ -102,7 +102,7 @@ class GeoService:
     async def query_features(self, request: FeatureQuery) -> dict[str, Any]:
         collection = self.catalog.get(request.collection_id)
         bounded = request.model_copy(update={"limit": min(request.limit, self.max_features)})
-        if collection.provider == "wfs":
+        if collection.provider != "postgis":
             return await self.wfs.query_features(collection, bounded)
 
         prepared = SQLBuilder.feature_query(collection, bounded)
@@ -116,8 +116,8 @@ class GeoService:
 
     async def get_feature(self, collection_id: str, feature_id: int) -> dict[str, Any] | None:
         collection = self.catalog.get(collection_id)
-        if collection.provider == "wfs":
-            raise ValueError("Direct item lookup is not supported for remote WFS collections")
+        if collection.provider != "postgis":
+            raise ValueError("Direct item lookup is not supported for remote collections")
         prepared = SQLBuilder.item_query(collection, feature_id)
         row = await self.database.fetchrow(prepared.sql, *prepared.parameters)
         if row is None:
@@ -126,7 +126,7 @@ class GeoService:
 
     async def find_nearest(self, request: NearestQuery) -> dict[str, Any]:
         collection = self.catalog.get(request.collection_id)
-        if collection.provider == "wfs":
+        if collection.provider != "postgis":
             return await self.wfs.find_nearest(collection, request)
 
         prepared = SQLBuilder.nearest_query(collection, request)
@@ -167,6 +167,8 @@ class GeoService:
             },
             "providers": {
                 "postgis": sum(item.provider == "postgis" for item in self.catalog.list()),
+                "arcgis": sum(item.provider == "arcgis" for item in self.catalog.list()),
+                "ogcapi": sum(item.provider == "ogcapi" for item in self.catalog.list()),
                 "wfs": sum(item.provider == "wfs" for item in self.catalog.list()),
             },
         }

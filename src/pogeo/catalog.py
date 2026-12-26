@@ -26,7 +26,7 @@ class CollectionDefinition(BaseModel):
     id: str
     title: str
     description: str = ""
-    provider: Literal["postgis", "wfs"] = "postgis"
+    provider: Literal["postgis", "wfs", "ogcapi", "arcgis"] = "postgis"
 
     schema_name: str | None = Field(default=None, alias="schema")
     table: str | None = None
@@ -34,6 +34,7 @@ class CollectionDefinition(BaseModel):
     geometry_column: str = "geom"
     geography_column: str | None = None
 
+    items_url: str | None = None
     wfs_url: str | None = None
     wfs_type_name: str | None = None
     wfs_version: str = "1.1.0"
@@ -66,7 +67,7 @@ class CollectionDefinition(BaseModel):
             raise ValueError("Collection properties must be unique")
         return [validate_identifier(value) for value in values]
 
-    @field_validator("wfs_url")
+    @field_validator("wfs_url", "items_url")
     @classmethod
     def wfs_url_is_safe(cls, value: str | None) -> str | None:
         if value is None:
@@ -92,6 +93,12 @@ class CollectionDefinition(BaseModel):
         if self.provider == "postgis":
             if self.schema_name is None or self.table is None:
                 raise ValueError("PostGIS collections require schema and table")
+        elif self.provider in {"ogcapi", "arcgis"}:
+            if not self.items_url or self.srid != 4326:
+                raise ValueError("Remote GeoJSON providers require items_url and SRID 4326")
+            parsed = urlparse(self.items_url)
+            if parsed.query or parsed.fragment:
+                raise ValueError("Configure items_url without query or fragment")
         elif self.wfs_url is None or self.wfs_type_name is None:
             raise ValueError("WFS collections require wfs_url and wfs_type_name")
         return self

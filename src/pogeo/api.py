@@ -73,7 +73,7 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
 async def ogc_landing() -> dict[str, Any]:
     return {
         "title": "PoGeo OGC-style API",
-        "description": "Allowlisted PostGIS and remote WFS features exposed through PoGeo.",
+        "description": "Allowlisted PostGIS, WFS, OGC API and ArcGIS features.",
         "links": [
             {"href": "/api/ogc", "rel": "self", "type": "application/json"},
             {"href": "/conformance", "rel": "conformance", "type": "application/json"},

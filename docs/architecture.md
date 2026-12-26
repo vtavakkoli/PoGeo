@@ -36,8 +36,15 @@ Browser / GIS client        MCP client                 Ollama
 - `api.py`: REST and OGC-style routes.
 - `main.py`: application lifecycle, MCP mount, observability, and static UI.
 
-## Production extensions
+## Identity and mutations
 
-The demonstration is read-only. A production deployment should add OIDC/OAuth 2.1,
-PostgreSQL row-level security, audit persistence, per-tenant catalogs, a Redis tile cache,
-and formal OGC conformance testing before enabling write operations.
+When configured, one ASGI bearer middleware protects both FastAPI and the mounted MCP app.
+The stateless MCP transport inherits the request principal. Every pooled database operation
+sets transaction-local identity fields. Redis keys include the same identity, the catalog,
+query parameters and, for deployments with writes, a database revision. PostgreSQL commits
+the revision alongside each approved update. Concurrent reads can fill only the old revision
+if they began before a change.
+
+The REST review router is separate from the read tools. It stores proposals, accepts a
+single human decision and applies approved updates using the reviewed row version.
+[Deployment and test guide](postgis.md)

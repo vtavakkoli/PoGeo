@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 
-from pogeo.models import FeatureQuery, NearestQuery
+from pogeo.models import AggregateQuery, DistanceJoinQuery, FeatureQuery, JoinQuery, NearestQuery
 from pogeo.runtime import get_runtime
 
 mcp = FastMCP(
@@ -40,14 +40,18 @@ async def query_features(
     filters: dict[str, str | int | float | bool] | None = None,
     limit: int = 100,
     offset: int = 0,
+    filter: str | dict[str, Any] | None = None,
+    filter_lang: Literal["cql2-text", "cql2-json"] = "cql2-text",
 ) -> dict[str, Any]:
-    """Query approved features using a bounding box and exact-match property filters."""
+    """Query approved features using a bounding box and exact-match or PostGIS CQL2 filters."""
     request = FeatureQuery(
         collection_id=collection_id,
         bbox=bbox,
         filters=filters or {},
         limit=limit,
         offset=offset,
+        filter=filter,
+        filter_lang=filter_lang,
     )
     return await get_runtime().geo.query_features(request)
 
@@ -96,4 +100,53 @@ def analyze_area(question: str, longitude: float, latitude: float) -> str:
         f"Answer this geospatial question: {question}\n"
         f"Reference coordinate: longitude={longitude}, latitude={latitude}.\n"
         "List collections first, use only PoGeo tools, and cite returned feature counts."
+    )
+
+
+@mcp.tool()
+async def intersects(
+    collection_id: str, other_collection_id: str, limit: int = 100
+) -> dict[str, Any]:
+    """Return pairs of intersecting PostGIS feature IDs."""
+    return await get_runtime().geo.analyze(
+        JoinQuery(collection_id=collection_id, other_collection_id=other_collection_id, limit=limit)
+    )
+
+
+@mcp.tool()
+async def within_distance(
+    collection_id: str, other_collection_id: str, distance_meters: float, limit: int = 100
+) -> dict[str, Any]:
+    """Join PostGIS features within the given geodesic distance."""
+    return await get_runtime().geo.analyze(
+        DistanceJoinQuery(
+            collection_id=collection_id,
+            other_collection_id=other_collection_id,
+            limit=limit,
+            distance_meters=distance_meters,
+        )
+    )
+
+
+@mcp.tool()
+async def aggregate(
+    collection_id: str,
+    operation: Literal["count", "sum", "avg", "min", "max"] = "count",
+    field: str | None = None,
+    group_by: str | None = None,
+    limit: int = 100,
+    filter: str | dict[str, Any] | None = None,
+    filter_lang: Literal["cql2-text", "cql2-json"] = "cql2-text",
+) -> dict[str, Any]:
+    """Aggregate a PostGIS field, optionally grouped and filtered."""
+    return await get_runtime().geo.analyze(
+        AggregateQuery(
+            collection_id=collection_id,
+            operation=operation,
+            field=field,
+            group_by=group_by,
+            limit=limit,
+            filter=filter,
+            filter_lang=filter_lang,
+        )
     )

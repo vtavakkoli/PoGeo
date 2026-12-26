@@ -144,7 +144,10 @@ class OllamaAgent:
                 },
             )
             response.raise_for_status()
-            return response.json()
+            data = response.json()
+            if not isinstance(data, dict):
+                raise OllamaUnavailableError("Unexpected Ollama response")
+            return data
         except httpx.HTTPError as exc:
             raise OllamaUnavailableError(
                 "Ollama is unavailable or the configured model is not ready"

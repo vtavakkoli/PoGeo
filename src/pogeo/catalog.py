@@ -22,6 +22,13 @@ def quote_identifier(value: str) -> str:
     return f'"{validate_identifier(value)}"'
 
 
+class VectorStyle(BaseModel, extra="forbid"):
+    color: str = Field(default="#7436cb", pattern=r"^#[0-9a-fA-F]{6}$")
+    radius: int = Field(default=7, ge=1, le=32)
+    width: int = Field(default=3, ge=1, le=16)
+    opacity: float = Field(default=0.9, ge=0, le=1)
+
+
 class CollectionDefinition(BaseModel):
     id: str
     title: str
@@ -44,6 +51,8 @@ class CollectionDefinition(BaseModel):
 
     geometry_type: str = "Geometry"
     srid: int = 4326
+    style: VectorStyle = Field(default_factory=VectorStyle)
+    writable_properties: list[str] = Field(default_factory=list)
     properties: list[str] = Field(default_factory=list)
     default_limit: int = Field(default=100, ge=1)
     max_limit: int = Field(default=1000, ge=1, le=100_000)
@@ -88,6 +97,13 @@ class CollectionDefinition(BaseModel):
 
     @model_validator(mode="after")
     def provider_configuration_is_consistent(self) -> CollectionDefinition:
+        forbidden = {self.id_column, self.geometry_column, self.geography_column}
+        if self.writable_properties and (
+            self.provider != "postgis"
+            or not set(self.writable_properties) <= set(self.properties)
+            or forbidden.intersection(self.writable_properties)
+        ):
+            raise ValueError("Only published PostGIS attributes may be writable")
         if self.default_limit > self.max_limit:
             raise ValueError("default_limit must not exceed max_limit")
         if self.provider == "postgis":

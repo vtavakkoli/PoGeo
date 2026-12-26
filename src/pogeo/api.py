@@ -1,19 +1,32 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, status
 from fastapi.responses import ORJSONResponse
 
-from pogeo.models import ChatRequest, ChatResponse, FeatureQuery, NearestQuery
+from pogeo import reviews, tiles
+from pogeo.models import (
+    AggregateQuery,
+    ChatRequest,
+    ChatResponse,
+    DistanceJoinQuery,
+    FeatureQuery,
+    JoinQuery,
+    NearestQuery,
+)
 from pogeo.ollama import OllamaAgent, OllamaUnavailableError
 from pogeo.runtime import get_runtime
 from pogeo.wfs import WFSUpstreamError
 
 router = APIRouter(default_response_class=ORJSONResponse)
 
+router.include_router(tiles.router)
+router.include_router(reviews.router)
+
 OGC_CONFORMANCE = [
+    *tiles.CONFORMANCE,
     "urn:pogeo:conformance:features-read:0.1",
     "urn:pogeo:conformance:mapbox-vector-tiles:0.1",
 ]
@@ -105,6 +118,8 @@ async def collections() -> dict[str, Any]:
                 "type": "application/geo+json",
             },
         ]
+        if item["provider"] == "postgis":
+            item["links"].append(tiles.tiles_link(collection_id))
     return {"collections": items, "links": [{"href": "/collections", "rel": "self"}]}
 
 
@@ -124,6 +139,14 @@ async def collection(collection_id: str) -> dict[str, Any]:
         },
     ]
     if item.get("provider") == "postgis":
+        links.append(tiles.tiles_link(collection_id))
+        links.append(
+            {
+                "href": f"/collections/{collection_id}/style.json",
+                "rel": "style",
+                "type": "application/json",
+            }
+        )
         links.append(
             {
                 "href": f"/collections/{collection_id}/tiles/{{z}}/{{x}}/{{y}}.pbf",
@@ -141,6 +164,8 @@ async def collection_items(
     bbox: str | None = Query(default=None, description="minx,miny,maxx,maxy"),
     category: str | None = None,
     district: int | None = None,
+    filter: str | None = Query(None, max_length=8192),
+    filter_lang: Literal["cql2-text", "cql2-json"] = Query("cql2-text", alias="filter-lang"),
     limit: int = Query(default=100, ge=1, le=10_000),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
@@ -149,14 +174,16 @@ async def collection_items(
         filters["category"] = category
     if district is not None:
         filters["district"] = district
-    request = FeatureQuery(
-        collection_id=collection_id,
-        bbox=_parse_bbox(bbox),
-        filters=filters,
-        limit=limit,
-        offset=offset,
-    )
     try:
+        request = FeatureQuery(
+            collection_id=collection_id,
+            bbox=_parse_bbox(bbox),
+            filter=filter,
+            filter_lang=filter_lang,
+            filters=filters,
+            limit=limit,
+            offset=offset,
+        )
         result = await get_runtime().geo.query_features(request)
     except WFSUpstreamError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -218,7 +245,7 @@ async def nearest(
 async def vector_tile(
     request: Request,
     collection_id: str,
-    z: Annotated[int, Path(ge=0, le=22)],
+    z: Annotated[int, Path(ge=0, le=tiles.MAX_ZOOM)],
     x: Annotated[int, Path(ge=0)],
     y: Annotated[int, Path(ge=0)],
 ) -> Response:
@@ -234,7 +261,7 @@ async def vector_tile(
 
     etag = f'"{hashlib.blake2s(tile, digest_size=8).hexdigest()}"'
     headers = {
-        "Cache-Control": "public, max-age=300, stale-while-revalidate=60",
+        "Cache-Control": f"public, max-age={int(get_runtime().settings.tile_cache_ttl_seconds)}",
         "ETag": etag,
         "X-PoGeo-Cache": "HIT" if cache_hit else "MISS",
     }
@@ -247,3 +274,43 @@ async def vector_tile(
         headers=headers,
         status_code=status.HTTP_200_OK,
     )
+
+
+@router.get(
+    "/collections/{collection_id}/tiles/WebMercatorQuad/{tileMatrix}/{tileRow}/{tileCol}",
+    tags=["Vector tiles"],
+    response_class=Response,
+    responses={200: {"content": {tiles.MVT: {"schema": {"type": "string", "format": "binary"}}}}},
+)
+async def ogc_tile(
+    request: Request, collection_id: str, tileMatrix: str, tileRow: int, tileCol: int
+) -> Response:
+    tiles.local(collection_id)
+    if tileMatrix not in {str(z) for z in range(tiles.MAX_ZOOM + 1)}:
+        raise HTTPException(404, "Unknown matrix")
+    z = int(tileMatrix)
+    if not (0 <= tileCol < 2**z and 0 <= tileRow < 2**z):
+        raise HTTPException(404, "Tile outside matrix")
+    return await vector_tile(request, collection_id, z, tileCol, tileRow)
+
+
+async def _analysis(query: JoinQuery | AggregateQuery) -> dict[str, Any]:
+    try:
+        return await get_runtime().geo.analyze(query)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/api/intersects", tags=["Spatial analysis"])
+async def intersects(query: JoinQuery) -> dict[str, Any]:
+    return await _analysis(query)
+
+
+@router.post("/api/within-distance", tags=["Spatial analysis"])
+async def within_distance(query: DistanceJoinQuery) -> dict[str, Any]:
+    return await _analysis(query)
+
+
+@router.post("/api/aggregate", tags=["Spatial analysis"])
+async def aggregate(query: AggregateQuery) -> dict[str, Any]:
+    return await _analysis(query)

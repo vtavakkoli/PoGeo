@@ -36,12 +36,23 @@ class Settings(BaseSettings):
     tile_cache_max_items: int = Field(default=2048, ge=1, le=100_000)
     tile_cache_ttl_seconds: float = Field(default=300.0, gt=0, le=86_400)
     gzip_minimum_size: int = Field(default=1024, ge=0, le=1_000_000)
+    redis_url: str = ""
+    cache_namespace: str = "pogeo"
+    result_cache_ttl_seconds: float = Field(default=30, gt=0, le=86400)
+    oidc_issuer: str = ""
+    oidc_audience: str = ""
+    oidc_jwks_url: str = ""
+    writes_enabled: bool = False
     cors_origins: str = "http://localhost:8000"
 
     @model_validator(mode="after")
     def validate_pool_sizes(self) -> Settings:
         if self.database_pool_min_size > self.database_pool_max_size:
             raise ValueError("database_pool_min_size must not exceed database_pool_max_size")
+        auth = (self.oidc_issuer, self.oidc_audience, self.oidc_jwks_url)
+        if any(auth) or self.writes_enabled:
+            if not all(x.strip() for x in auth) or not self.oidc_jwks_url.startswith("https://"):
+                raise ValueError("Configure issuer, audience and HTTPS JWKS together")
         return self
 
     @property

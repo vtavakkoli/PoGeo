@@ -5,7 +5,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from pogeo.models import FeatureQuery, NearestQuery
+from pogeo.models import AggregateQuery, DistanceJoinQuery, FeatureQuery, JoinQuery, NearestQuery
 from pogeo.runtime import Runtime
 
 
@@ -48,27 +48,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "query_features",
             "description": (
                 "Query an approved collection using an optional bounding box and exact-match "
-                "property filters. Never invent property names."
+                "property filters or CQL2 for PostGIS. Never invent property names."
             ),
-            "parameters": {
-                "type": "object",
-                "required": ["collection_id"],
-                "properties": {
-                    "collection_id": {"type": "string"},
-                    "bbox": {
-                        "type": ["array", "null"],
-                        "items": {"type": "number"},
-                        "minItems": 4,
-                        "maxItems": 4,
-                    },
-                    "filters": {
-                        "type": "object",
-                        "additionalProperties": {"type": ["string", "number", "boolean"]},
-                    },
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
-                    "offset": {"type": "integer", "minimum": 0},
-                },
-            },
+            "parameters": FeatureQuery.model_json_schema(),
         },
     },
     {
@@ -100,6 +82,24 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
+ANALYSIS: dict[str, tuple[type[JoinQuery] | type[AggregateQuery], str]] = {
+    "intersects": (JoinQuery, "Join intersecting PostGIS features by ID."),
+    "within_distance": (DistanceJoinQuery, "Join PostGIS features by distance in meters."),
+    "aggregate": (AggregateQuery, "Aggregate optionally grouped PostGIS properties."),
+}
+for tool_name, (model, description) in ANALYSIS.items():
+    TOOL_SCHEMAS.append(
+        {
+            "type": "function",
+            "function": {
+                "name": tool_name,
+                "description": description,
+                "parameters": model.model_json_schema(),
+            },
+        }
+    )
+
+
 class ToolRegistry:
     def __init__(self, runtime: Runtime) -> None:
         self.runtime = runtime
@@ -121,6 +121,12 @@ class ToolRegistry:
                     summary=f"Described collection {collection_id!r}.",
                 )
 
+            if name in ANALYSIS:
+                model, _ = ANALYSIS[name]
+                data = await self.runtime.geo.analyze(model.model_validate(arguments))
+                return ToolResult(
+                    content=data, summary=f"{name} returned {data['numberReturned']} rows."
+                )
             if name == "query_features":
                 request = FeatureQuery.model_validate(arguments)
                 result = await self.runtime.geo.query_features(request)
@@ -134,13 +140,13 @@ class ToolRegistry:
                 )
 
             if name == "find_nearest":
-                request = NearestQuery.model_validate(arguments)
-                result = await self.runtime.geo.find_nearest(request)
+                nearest = NearestQuery.model_validate(arguments)
+                result = await self.runtime.geo.find_nearest(nearest)
                 return ToolResult(
                     content=result,
                     summary=(
                         f"Returned {result['numberReturned']} nearest feature(s) from "
-                        f"{request.collection_id!r}."
+                        f"{nearest.collection_id!r}."
                     ),
                     feature_collection=result,
                 )
